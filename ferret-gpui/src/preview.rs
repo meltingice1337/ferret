@@ -1228,7 +1228,10 @@ impl Ferret {
                             .flex()
                             .gap(px(8.))
                             .child(ui::button("arc-browse", "Browse", true).on_click(cx.listener(move |f, _, _, cx| f.go(p1.clone(), cx))))
-                            .child(ui::button("arc-here", "Extract here", false).on_click(cx.listener(move |f, _, _, cx| f.extract_here(p2.clone(), cx)))),
+                            // Into a folder of its own next to the archive (the one it holds, when it holds
+                            // just one): loose into the folder it scattered the files among what was
+                            // there (user, 2026-12-03). The menu still has both.
+                            .child(ui::button("arc-here", "Extract here", false).on_click(cx.listener(move |f, _, _, cx| f.extract_smart(p2.clone(), cx)))),
                     )
                     .child(div().id("arc-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(a.top_level.iter().map(|n| {
                         let dir = n.ends_with('/');

@@ -1417,6 +1417,85 @@ pub fn hbar(h: &ScrollHandle) -> impl IntoElement + use<> {
     .h(px(9.))
 }
 
+thread_local! {
+    /// As `HDRAG`, for a vertical scrollbar's thumb.
+    static VDRAG: RefCell<Option<(ScrollHandle, Pixels, Pixels)>> = const { RefCell::new(None) };
+}
+
+/// `hbar`'s upright twin, along the right edge of the box it's put in: drawn only when there's
+/// more above or below. A text preview scrolled both ways but only showed how far sideways
+/// (user, 2026-12-03). It stops short of the bottom, where the horizontal one runs.
+pub fn vbar(h: &ScrollHandle) -> impl IntoElement + use<> {
+    let (h1, h2) = (h.clone(), h.clone());
+    canvas(
+        move |bounds, window, _| {
+            let view = h1.bounds();
+            let max = h1.max_offset().y;
+            if max <= px(1.) || view.size.height <= px(0.) {
+                return None;
+            }
+            let th = (bounds.size.height * (view.size.height / (view.size.height + max))).max(px(28.)).min(bounds.size.height);
+            let k = (-h1.offset().y / max).clamp(0., 1.);
+            let thumb = Bounds::new(point(bounds.left(), bounds.top() + (bounds.size.height - th) * k), size(bounds.size.width, th));
+            Some((thumb, window.insert_hitbox(bounds, HitboxBehavior::BlockMouse)))
+        },
+        move |bounds, state, window, _| {
+            let Some((thumb, hitbox)) = state else { return };
+            let active = hitbox.is_hovered(window) || VDRAG.with(|d| d.borrow().is_some());
+            let bar = Bounds::new(point(thumb.left() + px(if active { 1. } else { 2. }), thumb.top()), size(thumb.size.width - px(if active { 2. } else { 4. }), thumb.size.height));
+            window.paint_quad(fill(bar, if active { t::fg3() } else { t::line2() }).corner_radii(px(4.)));
+            window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+            let owner = window.current_view();
+            let (h3, h4) = (h2.clone(), h2.clone());
+            let max = h2.max_offset().y;
+            let track = bounds.size.height - thumb.size.height;
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || ev.button != MouseButton::Left || !hitbox.is_hovered(window) {
+                    return;
+                }
+                cx.stop_propagation();
+                let off = h3.offset();
+                if thumb.contains(&ev.position) {
+                    VDRAG.with(|d| *d.borrow_mut() = Some((h3.clone(), ev.position.y, off.y)));
+                } else {
+                    // A page that way.
+                    let page = h3.bounds().size.height * 0.9;
+                    let y = if ev.position.y < thumb.top() { off.y + page } else { off.y - page };
+                    h3.set_offset(point(off.x, y.clamp(-max, px(0.))));
+                }
+                cx.notify(owner);
+            });
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let drag = VDRAG.with(|d| d.borrow().clone());
+                let Some((h, y0, off0)) = drag.filter(|(h, ..)| h.bounds() == h4.bounds()) else { return };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    VDRAG.with(|d| *d.borrow_mut() = None);
+                    cx.notify(owner);
+                    return;
+                }
+                let dy = ev.position.y - y0;
+                let y = off0 - if track > px(0.) { dy * (max / track) } else { px(0.) };
+                let off = h.offset();
+                h.set_offset(point(off.x, y.clamp(-max, px(0.))));
+                cx.notify(owner);
+            });
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && VDRAG.with(|d| d.borrow_mut().take()).is_some() {
+                    cx.notify(owner);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .right_0()
+    .bottom(px(10.))
+    .w(px(9.))
+}
+
 /// Builds a view of many blocks: each text it's given becomes the next segment.
 pub struct Builder {
     pub sel: Shared,

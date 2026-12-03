@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::imgmem::img;
 
-use crate::selectable::{Builder, Shared, hbar};
+use crate::selectable::{Builder, Shared, hbar, vbar};
 
 use crate::kinds::Kind;
 use crate::theme as t;
@@ -898,11 +898,13 @@ pub fn code_view(id: &'static str, lines: Arc<Vec<Line>>, wrap: bool, sel: Optio
     let sel = sel.cloned();
     let base = scroll.as_ref().map(|s| s.0.borrow().base_handle.clone());
     if wrap {
-        return div()
+        let text = div()
             .id(id)
-            .when_some(base, |d, h| d.track_scroll(&h))
+            .when_some(base.clone(), |d, h| d.track_scroll(&h))
             .size_full()
             .overflow_y_scroll()
+            // (Room for the scrollbar beside the text.)
+            .pr(px(10.))
             .font_family(t::MONO)
             .text_size(px(12.))
             .children(lines.iter().enumerate().take(4000).map(|(i, l)| {
@@ -911,8 +913,8 @@ pub fn code_view(id: &'static str, lines: Arc<Vec<Line>>, wrap: bool, sel: Optio
                     .gap(px(12.))
                     .child(div().flex_none().w(px(digits * 7.5)).text_right().text_color(t::fg3()).child((i + 1).to_string()))
                     .child(div().flex_1().min_w_0().child(code_line(l, i, sel.as_ref())))
-            }))
-            .into_any_element();
+            }));
+        return div().relative().size_full().child(text).children(base.map(|h| vbar(&h))).into_any_element();
     }
     let _ = cx;
     // The longest line (in a monospace font, the widest) sets how far it scrolls sideways.
@@ -935,11 +937,13 @@ pub fn code_view(id: &'static str, lines: Arc<Vec<Line>>, wrap: bool, sel: Optio
     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
     .with_width_from_item(longest)
     .size_full()
-    // Room for the scrollbar under the last line.
+    // Room for the scrollbars: under the last line, and beside the lines (a press on the
+    // upright one went to the line under it otherwise).
     .pb(px(10.))
+    .pr(px(10.))
     .font_family(t::MONO)
     .text_size(px(12.));
-    div().relative().size_full().child(list).children(base.map(|h| hbar(&h))).into_any_element()
+    div().relative().size_full().child(list).children(base.clone().map(|h| hbar(&h))).children(base.map(|h| vbar(&h))).into_any_element()
 }
 
 /// Text for a view of many blocks: the builder's next selectable segment, or plain.
