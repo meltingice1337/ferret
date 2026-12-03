@@ -1449,8 +1449,13 @@ pub fn jobs_view(f: &Ferret, cx: &mut Context<Ferret>) -> Option<AnyElement> {
                 let by_bytes = j.total > 0;
                 let frac = if by_bytes {
                     j.done as f32 / j.total as f32
-                } else if j.files_total > 0 {
+                } else if j.files_total > 0 && (j.files_done > 0 || j.status != "running") {
                     j.files_done as f32 / j.files_total as f32
+                } else if j.files_total > 0 {
+                    // Counted by items, and none is done yet: nothing to measure, so the bar
+                    // sweeps instead of saying 0%. One big folder deleted on a server is a single
+                    // `rm` there: it read "0%" for 38 seconds and looked stuck (2026-12-03).
+                    -1.
                 } else if j.status == "done" {
                     1.
                 } else {
