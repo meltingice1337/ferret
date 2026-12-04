@@ -250,6 +250,10 @@ fn open_window(cx: &mut App, bench: Option<bench::Bench>, core_events: futures::
         // FERRET_GPUI_BACKGROUND: tests open behind whatever the user is doing, without taking
         // the keyboard (they drive the window with FERRET_GPUI_SCRIPT).
         focus: !background,
+        // FERRET_GPUI_HIDDEN: never shown at all (the release's smoke test: a window popped up
+        // on the screen in the middle of every release). Placed off the screen, Windows only
+        // moved it back onto a monitor.
+        show: std::env::var_os("FERRET_GPUI_HIDDEN").is_none(),
         ..defaults
     };
     cx.open_window(options, move |window, cx| {

@@ -211,14 +211,14 @@ rm -rf "$symbols" && mkdir -p "$symbols"
   { revert; fail "the build's exes and symbols (PDBs) couldn't be kept in $symbols"; }
 echo "${dim}Symbols kept in $symbols${reset}"
 
-# ---- smoke test: the built app starts, lists a folder and quits (a background window) ----
+# ---- smoke test: the built app starts, lists a folder and quits (its window is never shown) ----
 if [[ $skip_smoke -eq 1 ]]; then
   echo "${dim}Skipping the smoke test (--skip-smoke).${reset}"
 else
   step "Starting the built app once (smoke test)"
   smoke=$(mktemp -d)
   printf 'wait 2500\nstate smoke\nquit\n' >"$smoke/script.txt"
-  if ! FERRET_DATA_DIR="$(cygpath -w "$smoke/data")" FERRET_GPUI_BACKGROUND=1 FERRET_GPUI_MUTE=1 FERRET_GPUI_NO_INTRO=1 \
+  if ! FERRET_DATA_DIR="$(cygpath -w "$smoke/data")" FERRET_GPUI_BACKGROUND=1 FERRET_GPUI_HIDDEN=1 FERRET_GPUI_MUTE=1 FERRET_GPUI_NO_INTRO=1 \
       FERRET_GPUI_OPEN="$(cygpath -w "$root")" FERRET_GPUI_SCRIPT="$(cygpath -w "$smoke/script.txt")" \
       FERRET_GPUI_SCRIPT_OUT="$(cygpath -w "$smoke/out.txt")" timeout 60 "$built/ferret-gpui.exe"; then
     revert
