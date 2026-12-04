@@ -55,6 +55,29 @@ pub fn when_done(id: u64, f: impl FnOnce(&mut Ferret, JobDone, &mut Context<Ferr
     WAITERS.with(|w| w.borrow_mut().insert(id, Box::new(f)));
 }
 
+thread_local! {
+    /// Jobs that ended with nobody waiting yet (the last few): see `Ferret::when_done_even_if_over`.
+    static ENDED: std::cell::RefCell<Vec<(u64, JobDone)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Ferret {
+    /// `when_done` for a job whose id reaches the window after it started (an extraction's:
+    /// its password is checked off the UI thread first). A small archive is unpacked before the
+    /// id is back, and its end found nobody waiting: nothing was shown, nothing could be undone,
+    /// and the archive stayed marked as being extracted, so pressing Extract again did nothing
+    /// (user report, 2026-12-04). Already over, `f` runs now.
+    pub fn when_done_even_if_over(&mut self, id: u64, f: impl FnOnce(&mut Ferret, JobDone, &mut Context<Ferret>) + 'static, cx: &mut Context<Self>) {
+        let over = ENDED.with(|e| {
+            let mut e = e.borrow_mut();
+            e.iter().position(|(i, _)| *i == id).map(|at| e.remove(at).1)
+        });
+        match over {
+            Some(done) => f(self, done, cx),
+            None => when_done(id, f),
+        }
+    }
+}
+
 /// OS error text, said plainly.
 pub fn plain_error(e: &str) -> String {
     // ferret-core's markers for the UI ("elevate:" wants an administrator, "no-bin:" / "nobin:"
@@ -195,9 +218,18 @@ impl Ferret {
             }
             if let Some(w) = WAITERS.with(|w| w.borrow_mut().remove(&id)) {
                 w(self, done.clone(), cx);
-            } else if status == "error" {
-                if let Some(e) = &done.error {
-                    self.toast_error(e.clone(), cx);
+            } else {
+                // Kept a moment for whoever asks after the fact (`when_done_even_if_over`).
+                ENDED.with(|e| {
+                    let mut e = e.borrow_mut();
+                    e.push((id, done.clone()));
+                    let extra = e.len().saturating_sub(16);
+                    e.drain(..extra);
+                });
+                if status == "error" && kind != "extract" {
+                    if let Some(e) = &done.error {
+                        self.toast_error(e.clone(), cx);
+                    }
                 }
             }
             // What it changed shows up everywhere.
@@ -1126,8 +1158,8 @@ impl Ferret {
         self.extracting.insert(key.clone()).then_some(key)
     }
 
-    fn after_extract(&mut self, id: u64, dest: String, once: String, _cx: &mut Context<Self>) {
-        when_done(id, move |f, u, cx| {
+    fn after_extract(&mut self, id: u64, dest: String, once: String, cx: &mut Context<Self>) {
+        self.when_done_even_if_over(id, move |f, u, cx| {
             f.extracting.remove(&once);
             if u.status != "done" {
                 if let Some(e) = u.error {
@@ -1144,16 +1176,21 @@ impl Ferret {
                 Some(format!("Extracted to {}", util::folder_name(&dest))),
                 cx,
             );
-            // The result is shown.
-            if let Some(first) = u.created.first() {
-                if let Some(dir) = util::parent(first) {
-                    if !same(&dir, &f.pane().path) {
-                        f.go(dir, cx);
+            // The result is shown. One folder made (a whole archive): it opens in a tab of its
+            // own, as Explorer opens a window on it, and the tab the archive was in stays where
+            // it was. Else (chosen items, several things): selected where they went.
+            match u.created.as_slice() {
+                [folder] if std::path::Path::new(&ferret_core::paths::for_io(folder)).is_dir() => f.new_tab(folder.clone(), cx),
+                _ => {
+                    if let Some(dir) = u.created.first().and_then(|first| util::parent(first)) {
+                        if !same(&dir, &f.pane().path) {
+                            f.go(dir, cx);
+                        }
+                        f.pane_mut().pending_select = Some(u.created.clone());
                     }
-                    f.pane_mut().pending_select = Some(u.created.clone());
                 }
             }
-        });
+        }, cx);
     }
 
     pub fn extract_to_picked(&mut self, archive: String, entries: Option<Vec<String>>, cx: &mut Context<Self>) {
