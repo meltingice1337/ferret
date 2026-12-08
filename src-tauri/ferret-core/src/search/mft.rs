@@ -735,6 +735,8 @@ mod win {
         // again now and then, in case the two ever drift apart.
         let mut sized = read_sizes(&h, &vol, root, stop, log);
         let mut sizes_tried = Instant::now();
+        let mut growing = crate::search::sizes::Growing::default();
+        let asker = crate::search::sizes::Asker::new(root);
 
         // Tail the journal.
         let mut buf = vec![0u64; 64 * 1024];
@@ -766,6 +768,10 @@ mod win {
                                 }
                                 Err(e) => log(format!("{root}: folder sizes: {e}")),
                             }
+                            let now = Instant::now();
+                            for r in &recs {
+                                growing.note(r.frn, r.reason, r.attrs, now);
+                            }
                         }
                     }
                     let advanced = next != next_usn;
@@ -787,6 +793,23 @@ mod win {
                 Err(e) => {
                     log(format!("{root}: {e}"));
                     std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+            // Files still being written say how big they are by now (the journal won't until
+            // they're closed).
+            let now = Instant::now();
+            let due = growing.due(now);
+            if let (false, Some(asker)) = (due.is_empty(), &asker) {
+                let sizes: Vec<(u32, Option<u64>)> = due.iter().map(|&(r, frn)| (r, asker.size(frn))).collect();
+                if let Some(tree) = vol.sizes.write().as_mut() {
+                    for &(r, size) in &sizes {
+                        if let Some(size) = size {
+                            tree.set_size(r, size);
+                        }
+                    }
+                }
+                for (r, size) in sizes {
+                    growing.seen(r, size, now);
                 }
             }
             if dirty && last_save.elapsed() > Duration::from_secs(300) {

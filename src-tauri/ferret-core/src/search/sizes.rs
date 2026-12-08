@@ -446,6 +446,22 @@ impl Tree {
         }
     }
 
+    /// A file's size as it is right now, for one still being written (`Growing`): the
+    /// difference goes into every folder above it. Says whether anything changed.
+    pub fn set_size(&mut self, recno: u32, size: u64) -> bool {
+        let i = recno as usize;
+        if self.flags.get(i).is_none_or(|f| f & COUNTED == 0) || self.size[i] == size {
+            return false;
+        }
+        let diff = size as i64 - self.size[i] as i64;
+        self.size[i] = size;
+        for p in self.parents_of(recno) {
+            self.add_up(p, diff, 0);
+        }
+        self.generation += 1;
+        true
+    }
+
     fn depth(&self, recno: u32) -> usize {
         let mut d = 0;
         let mut cur = recno;
@@ -463,6 +479,70 @@ impl Tree {
     pub fn heap_bytes(&self) -> usize {
         self.seq.capacity() * 2 + self.flags.capacity() + self.size.capacity() * 8 + self.parent.capacity() * 4 + self.dirs.capacity() * 40
             + self.more.capacity() * 40
+    }
+}
+
+/// Files being written right now. The change journal says so once, when the writing starts, and
+/// nothing more until the file is closed, and the file table isn't brought up to date before
+/// then either: a download's folder would stay at the few bytes it began with for as long as it
+/// takes. So each such file is asked for its size now and then until it's closed (often while it
+/// grows, seldom while it doesn't: logs and databases stay open for days).
+#[derive(Default)]
+pub struct Growing {
+    files: FastMap<u32, Watched>,
+}
+
+struct Watched {
+    /// Its file reference (with the sequence number: a record used again is another file).
+    frn: u64,
+    due: std::time::Instant,
+    every: std::time::Duration,
+    size: Option<u64>,
+}
+
+/// Journal reasons: data written over, added, cut off; the file deleted; its last handle closed.
+const WRITTEN: u32 = 0x1 | 0x2 | 0x4;
+const DELETED: u32 = 0x200;
+const CLOSED: u32 = 0x8000_0000;
+/// How soon a file is asked again while it grows, and at most how seldom while it doesn't.
+const GROWING_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const IDLE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// More files than this aren't followed at once (the rest get their size when they're closed).
+const GROWING_MAX: usize = 2048;
+
+impl Growing {
+    /// One journal record, in the order they were written.
+    pub fn note(&mut self, frn: u64, reason: u32, attributes: u32, now: std::time::Instant) {
+        let Ok(recno) = u32::try_from(frn & 0x0000_FFFF_FFFF_FFFF) else { return };
+        if reason & (CLOSED | DELETED) != 0 {
+            self.files.remove(&recno);
+        } else if reason & WRITTEN != 0 && attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            if let Some(w) = self.files.get_mut(&recno) {
+                (w.frn, w.due, w.every) = (frn, now + GROWING_EVERY, GROWING_EVERY);
+            } else if self.files.len() < GROWING_MAX {
+                self.files.insert(recno, Watched { frn, due: now + GROWING_EVERY, every: GROWING_EVERY, size: None });
+            }
+        }
+    }
+
+    /// The files to ask now: (record number, file reference).
+    pub fn due(&self, now: std::time::Instant) -> Vec<(u32, u64)> {
+        self.files.iter().filter(|(_, w)| w.due <= now).map(|(&r, w)| (r, w.frn)).collect()
+    }
+
+    /// What a file said (`None`: it can't be asked, so it's followed no more).
+    pub fn seen(&mut self, recno: u32, size: Option<u64>, now: std::time::Instant) {
+        let (Some(w), Some(size)) = (self.files.get_mut(&recno), size) else {
+            self.files.remove(&recno);
+            return;
+        };
+        w.every = if w.size == Some(size) { (w.every * 2).min(IDLE_EVERY) } else { GROWING_EVERY };
+        w.size = Some(size);
+        w.due = now + w.every;
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
     }
 }
 
@@ -716,6 +796,63 @@ mod win {
         Ok(recnos.iter().map(|&r| (r, found.remove(&r))).collect())
     }
 
+    /// Asks files on one drive how big they are right now, open ones too (`Growing`).
+    pub struct Asker {
+        /// The drive's root folder: opening a file by its reference needs a handle on its drive.
+        root: windows::Win32::Foundation::HANDLE,
+    }
+
+    unsafe impl Send for Asker {}
+
+    impl Drop for Asker {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.root);
+            }
+        }
+    }
+
+    impl Asker {
+        /// `root`: the drive, as `D:\`.
+        pub fn new(root: &str) -> Option<Asker> {
+            use windows::Win32::Storage::FileSystem::{
+                CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+            };
+            let w: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
+            let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            let h = unsafe { CreateFileW(windows::core::PCWSTR(w.as_ptr()), 0, share, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) };
+            Some(Asker { root: h.ok()? })
+        }
+
+        /// The size of the file with this reference, as whoever is writing it has it now (to
+        /// read a file's attributes, no program's hold on it is in the way). `None`: it's gone,
+        /// or may not be asked.
+        pub fn size(&self, frn: u64) -> Option<u64> {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::Storage::FileSystem::{
+                FileIdType, FileStandardInfo, GetFileInformationByHandleEx, OpenFileById, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_DESCRIPTOR,
+                FILE_ID_DESCRIPTOR_0, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+            };
+            const FILE_READ_ATTRIBUTES: u32 = 0x80;
+            let id = FILE_ID_DESCRIPTOR {
+                dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
+                Type: FileIdType,
+                Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: frn as i64 },
+            };
+            let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            let h = unsafe { OpenFileById(self.root, &id, FILE_READ_ATTRIBUTES, share, None, FILE_FLAG_BACKUP_SEMANTICS) }.ok()?;
+            let mut info = FILE_STANDARD_INFO::default();
+            let got = unsafe {
+                GetFileInformationByHandleEx(h, FileStandardInfo, &mut info as *mut _ as *mut _, std::mem::size_of::<FILE_STANDARD_INFO>() as u32)
+            };
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            got.ok()?;
+            (!info.Directory).then_some(info.EndOfFile as u64)
+        }
+    }
+
     /// What the file table says about these records, for a person to read (`describe_layout`).
     pub fn describe(vol: &VolHandle, recnos: &[u32], names: bool) -> Result<Vec<String>, MftError> {
         let mut out = vec![0u64; 128 * 1024];
@@ -942,6 +1079,76 @@ mod tests {
         check(&t, &now, "a file became a symlink");
         // f, b's g, h and the placeholder; top is a symlink now.
         assert_eq!(total(&t, ROOT).1, 4);
+    }
+
+    #[test]
+    fn a_file_being_written_counts_at_its_size_so_far() {
+        let mut t = Tree::build(drive());
+        let (b, a, root) = (total(&t, 31), total(&t, 30), total(&t, ROOT));
+        // a\b\h (1000 bytes, with a second name in a) is at 5000 by now.
+        assert!(t.set_size(34, 5000));
+        assert_eq!(total(&t, 31), (b.0 + 4000, b.1));
+        assert_eq!(total(&t, 30), (a.0 + 8000, a.1), "once for each of its names");
+        assert_eq!(total(&t, ROOT), (root.0 + 8000, root.1));
+        assert!(!t.set_size(34, 5000), "nothing new");
+        assert!(!t.set_size(36, 9) && !t.set_size(31, 9) && !t.set_size(9999, 9), "a symlink, a folder, no such record");
+        assert_eq!(total(&t, ROOT), (root.0 + 8000, root.1));
+    }
+
+    #[test]
+    fn files_are_followed_from_the_first_write_until_closed() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut g = Growing::default();
+        g.note(frn(60, 1), 0x100, 0x20, t0); // made, nothing written yet
+        g.note(frn(61, 1), 0x2, D, t0); // a folder
+        assert_eq!(g.len(), 0);
+        g.note(frn(60, 1), 0x102, 0x20, t0);
+        assert!(g.due(t0).is_empty(), "not at once");
+        assert_eq!(g.due(t0 + GROWING_EVERY), vec![(60, frn(60, 1))]);
+        // While it grows it's asked often; while it doesn't, more and more seldom.
+        let mut at = t0 + GROWING_EVERY;
+        g.seen(60, Some(100), at);
+        g.seen(60, Some(200), at);
+        assert_eq!(g.due(at + GROWING_EVERY).len(), 1);
+        for _ in 0..10 {
+            g.seen(60, Some(200), at);
+        }
+        assert!(g.due(at + IDLE_EVERY - Duration::from_secs(1)).is_empty());
+        at += IDLE_EVERY;
+        assert_eq!(g.due(at).len(), 1);
+        // Written again: often again.
+        g.note(frn(60, 1), 0x103, 0x20, at);
+        assert_eq!(g.due(at + GROWING_EVERY).len(), 1);
+        g.note(frn(60, 1), 0x8000_0103, 0x20, at);
+        assert_eq!(g.len(), 0, "closed");
+        g.note(frn(62, 1), 0x2, 0x20, at);
+        g.seen(62, None, at);
+        assert_eq!(g.len(), 0, "can't be asked");
+    }
+
+    /// A file a program still holds open says how much is written so far.
+    #[cfg(windows)]
+    #[test]
+    fn an_open_file_says_its_size_so_far() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ferret-growing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("download.part");
+        let mut f = std::fs::File::create(&path).unwrap();
+        let p = path.to_string_lossy().into_owned();
+        let root = format!("{}\\", &p[..2]);
+        let asker = Asker::new(&root).expect("the drive's root");
+        let id = crate::search::mft::root_frn(&p).unwrap();
+        f.write_all(&vec![7u8; 300_000]).unwrap();
+        assert_eq!(asker.size(id), Some(300_000));
+        f.write_all(&vec![7u8; 700_000]).unwrap();
+        assert_eq!(asker.size(id), Some(1_000_000));
+        assert_eq!(asker.size(crate::search::mft::root_frn(&dir.to_string_lossy()).unwrap()), None, "a folder");
+        drop(f);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(asker.size(id), None, "gone");
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// Builds a QUERY_FILE_LAYOUT answer as Windows lays it out.
