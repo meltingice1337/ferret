@@ -100,7 +100,16 @@ pub struct VideoView {
     /// When the first frame arrived under a poster that was showing: the poster fades out over
     /// it instead of being cut to it.
     poster_out: Option<Instant>,
+    /// Paused by the user, and when the ▶ over the picture was last called for (the pause, or
+    /// the mouse moving over the picture): it goes a moment later, so a paused frame can be
+    /// looked at, or a screenshot taken of it, with nothing over it. A video not played yet, or
+    /// played to its end, keeps its ▶.
+    paused_at: Option<Instant>,
 }
+
+/// How long the ▶ stays over a frame the user paused on, and how long it takes to fade.
+const PLAY_HOLD: Duration = Duration::from_millis(1200);
+const PLAY_FADE: Duration = Duration::from_millis(220);
 
 impl EventEmitter<VideoEvent> for VideoView {}
 
@@ -137,7 +146,24 @@ impl VideoView {
             opened: Instant::now(),
             poster_shown: false,
             poster_out: None,
+            paused_at: None,
         }
+    }
+
+    /// The ▶ over a paused frame is called for from now: drawn again when it's due to fade,
+    /// and when it's gone.
+    fn show_play_for_a_moment(&mut self, cx: &mut Context<Self>) {
+        self.paused_at = Some(Instant::now());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            for wait in [PLAY_HOLD, PLAY_FADE + Duration::from_millis(40)] {
+                cx.background_executor().timer(wait).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn is_ok(&self) -> bool {
@@ -190,8 +216,14 @@ impl VideoView {
 
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if let Ok(p) = self.player.as_mut() {
-            if p.playing() { p.pause() } else { p.play() }
-            cx.notify();
+            if p.playing() {
+                p.pause();
+                self.show_play_for_a_moment(cx);
+            } else {
+                p.play();
+                self.paused_at = None;
+                cx.notify();
+            }
         }
     }
 
@@ -473,6 +505,10 @@ impl Render for VideoView {
         let ready = self.size.0 > 0.;
         let (w, h) = if ready { self.size } else { (self.width, 180.) };
         let playing = p.playing();
+        // The ▶ over a frame the user paused on: there for a moment, fading, then gone.
+        let since_pause = self.paused_at.filter(|_| !p.ended()).map(|at| at.elapsed());
+        let play_shown = since_pause.is_none_or(|e| e < PLAY_HOLD + PLAY_FADE);
+        let play_fading = since_pause.is_some_and(|e| e >= PLAY_HOLD);
         let duration = p.duration();
         let position = p.position();
         let frac = progress(position, duration);
@@ -565,11 +601,16 @@ impl Render for VideoView {
                     .when(!ready, |d| d.opacity(0.))
                     .child(canvas(move |b, _, _| screen_at.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .child(screen)
-                    .when(!playing && ready && !quiet, |d| {
-                        d.child(
-                            // The app's play button (.pv-play): the theme's accent, a filled
-                            // triangle nudged right to look centred, a soft shadow; fuller on hover.
-                            div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                    // The mouse moving over a frame paused on brings its ▶ back for a moment.
+                    .on_mouse_move(cx.listener(|v, _: &MouseMoveEvent, _, cx| {
+                        if v.paused_at.is_some_and(|at| at.elapsed() > Duration::from_millis(300)) && v.player.as_ref().is_ok_and(|p| !p.playing()) {
+                            v.show_play_for_a_moment(cx);
+                        }
+                    }))
+                    .when(!playing && ready && !quiet && play_shown, |d| {
+                        // The app's play button (.pv-play): the theme's accent, a filled
+                        // triangle nudged right to look centred, a soft shadow; fuller on hover.
+                        let over = div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
                                 div()
                                     .id("video-play")
                                     .size(px(play))
@@ -592,8 +633,12 @@ impl Render for VideoView {
                                     .justify_center()
                                     .pl(px(play * 0.06))
                                     .child(icon("play-fill", play * 0.4, t::on_accent())),
-                            ),
-                        )
+                        );
+                        d.child(if play_fading {
+                            over.with_animation("play-out", gpui::Animation::new(PLAY_FADE), |d, k| d.opacity(1. - k)).into_any_element()
+                        } else {
+                            over.into_any_element()
+                        })
                     }),
             )
             .child(
