@@ -821,9 +821,8 @@ impl Ferret {
                 }
         };
         let text3 = if on { t::on_accent() } else { t::fg3() };
-        let cell = |w: f32, text: SharedString, right: bool| {
-            div().flex_none().w(px(w)).px(px(8.)).truncate().when(right, |d| d.text_right()).text_color(text3).child(text)
-        };
+        // (Cut off, the whole text shows when the mouse rests on it: a date in a narrow column.)
+        let cell = |what: &'static str, w: f32, text: SharedString| div().flex_none().w(px(w)).px(px(8.)).text_color(text3).child(ui::clipped((what, ix), text));
         let (size, counting, refreshing) = self.size_text(r);
         let size_tip = self.size_tip(r);
         let path = r.e.path.clone();
@@ -968,8 +967,8 @@ impl Ferret {
                     .child(name_el),
             )
             .when_some(origin, |d, o| d.child(div().flex_none().w(px(200.)).px(px(8.)).text_color(text3).child(ui::clipped(("origin", ix), o))))
-            .when(show(Column::Modified), |d| d.child(cell(w_mod, date, false)))
-            .when(show(Column::Type), |d| d.child(cell(w_type, r.ty.clone(), false)))
+            .when(show(Column::Modified), |d| d.child(cell("date", w_mod, date)))
+            .when(show(Column::Type), |d| d.child(cell("kind", w_type, r.ty.clone())))
             .when(show(Column::Size), |d| {
                 d.child(
                     div()
