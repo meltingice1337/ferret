@@ -168,7 +168,10 @@ pub struct AutoScroll {
 pub enum Resize {
     Sidebar { from: f32, start: f32 },
     Preview { from: f32, start: f32 },
-    Column { col: crate::settings::Column, from: f32, start: f32 },
+    /// The line at a column's left edge. Between two columns it takes from one what it gives the
+    /// other (`left`: the column before it and its width at the start); the first column's
+    /// trades with the name, which has the rest of the row.
+    Column { col: crate::settings::Column, from: f32, start: f32, left: Option<(crate::settings::Column, f32)> },
 }
 
 /// Inline rename: which pane and item, its field, and what's wrong with the name so far.
@@ -3637,15 +3640,32 @@ impl Ferret {
         if self.press.is_some() {
             self.press_move(ev, window, cx);
         }
+        // Let go where no handler of ours heard it (outside the window, or over something that
+        // keeps mouse-ups to itself): the drag is over, not stuck to the mouse.
+        if self.resizing.is_some() && ev.pressed_button != Some(gpui::MouseButton::Left) {
+            self.end_mouse(cx);
+        }
         if let Some(r) = self.resizing {
             let x = ev.position.x.as_f32();
             let width = window.viewport_size().width.as_f32();
             match r {
                 Resize::Sidebar { from, start } => self.sidebar_w = (start + x - from).clamp(190., 420.),
                 Resize::Preview { from, start } => self.preview_w = (start - (x - from)).clamp(260., width * 0.6),
-                Resize::Column { col, from, start } => {
-                    let w = (start - (x - from)).max(64.);
-                    self.settings.0["columnWidths"][col.key()] = json!(w.round());
+                Resize::Column { col, from, start, left } => {
+                    if !self.settings.0["columnWidths"].is_object() {
+                        self.settings.0["columnWidths"] = json!({});
+                    }
+                    match left {
+                        // Dragged right, the column before it grows and this one gives way
+                        // (neither under 64).
+                        Some((before, its)) => {
+                            let dx = (x - from).round().max(64. - its).min(start - 64.);
+                            self.settings.0["columnWidths"][before.key()] = json!(its + dx);
+                            self.settings.0["columnWidths"][col.key()] = json!(start - dx);
+                        }
+                        // (No wider than the pane has room for, the name keeping its least.)
+                        None => self.settings.0["columnWidths"][col.key()] = json!((start - (x - from)).min(self.column_max(col)).max(64.).round()),
+                    }
                 }
             }
             cx.notify();
@@ -3663,7 +3683,7 @@ impl Ferret {
         self.band_move(ev, window, cx);
     }
 
-    fn end_mouse(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_mouse(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.resizing.take() {
             if let Resize::Column { .. } = r {
                 self.settings.save();

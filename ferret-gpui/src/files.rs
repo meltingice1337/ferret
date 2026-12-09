@@ -258,6 +258,52 @@ impl Ferret {
         None
     }
 
+    /// The widths the Modified, Type and Size columns are drawn at in a pane this wide: as set,
+    /// unless together they leave the name less than its least (160), when the widest give way
+    /// (down to 64). Set too wide for the pane (a narrower window, the preview opened, a line
+    /// dragged far), the last heading was drawn over the preview pane.
+    pub(crate) fn fitted_columns(&self, pane_w: f32, bin: bool, extra: bool) -> [f32; 3] {
+        let cols = [Column::Modified, Column::Type, Column::Size];
+        let shown = |c: Column| self.column_shown(c, pane_w, bin);
+        let mut w = cols.map(|c| self.settings.column_width(c));
+        let room = Self::column_room(pane_w, extra);
+        loop {
+            let over = (0..3).filter(|&i| shown(cols[i])).map(|i| w[i]).sum::<f32>() - room;
+            let widest = (0..3).filter(|&i| shown(cols[i]) && w[i] > 64.).max_by(|&a, &b| w[a].total_cmp(&w[b]));
+            match widest {
+                Some(i) if over > 0.5 => w[i] -= over.min(w[i] - 64.),
+                _ => return w,
+            }
+        }
+    }
+
+    fn column_shown(&self, c: Column, pane_w: f32, bin: bool) -> bool {
+        !self.settings.column_hidden(c)
+            && match c {
+                Column::Type => pane_w >= 600. && !bin,
+                Column::Modified => pane_w >= 430.,
+                Column::Size => true,
+            }
+    }
+
+    /// What the three columns can have together: the pane without the row's own padding and the
+    /// scrollbar's side, the name's least, and the folder column of search results and the bin.
+    fn column_room(pane_w: f32, extra: bool) -> f32 {
+        pane_w - 28. - 160. - if extra && pane_w >= 600. { 200. } else { 0. }
+    }
+
+    /// The widest `col` can be set in the pane in use: what the other columns leave it.
+    pub(crate) fn column_max(&self, col: Column) -> f32 {
+        let p = self.pane();
+        let (w, bin) = (p.width.max(1.), p.is_bin());
+        let others: f32 = [Column::Modified, Column::Type, Column::Size]
+            .into_iter()
+            .filter(|&c| c != col && self.column_shown(c, w, bin))
+            .map(|c| self.settings.column_width(c))
+            .sum();
+        (Self::column_room(w, bin || p.is_search()) - others).max(64.)
+    }
+
     /// The list's headings: click to sort (again to reverse), drag the line between two to
     /// resize, right-click to hide columns.
     fn col_heads(&self, p: &Pane, cx: &mut Context<Self>) -> AnyElement {
@@ -278,7 +324,20 @@ impl Ferret {
             crate::view::Area::Heads(i) if p.id == self.pane().id => self.visible_heads().get(i).map(|h| h.0),
             _ => None,
         };
+        // The column before each one that's shown: the line between the two resizes both.
+        let before_of = |c: Column| match c {
+            Column::Modified => None,
+            Column::Type => show(Column::Modified).then_some(Column::Modified),
+            Column::Size => [Column::Type, Column::Modified].into_iter().find(|&b| show(b)),
+        };
+        let fit = self.fitted_columns(w, bin, bin || search);
+        let drawn = move |c: Column| match c {
+            Column::Modified => fit[0],
+            Column::Type => fit[1],
+            Column::Size => fit[2],
+        };
         let head = |key: SortBy, label: &'static str, right: bool, grip: Option<Column>, cx: &mut Context<Self>| {
+            let before = grip.and_then(before_of);
             let active = v.sort_by == key;
             let mut d = div()
                 .id(SharedString::from(format!("head-{label}")))
@@ -313,11 +372,18 @@ impl Ferret {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |f, ev: &MouseDownEvent, _, cx| {
-                                f.resizing = Some(Resize::Column { col, from: ev.position.x.as_f32(), start: f.settings.column_width(col) });
+                                // From the widths as drawn (narrower than set, in a pane too
+                                // narrow for them), or the line wouldn't follow the mouse.
+                                let left = before.map(|b| (b, drawn(b)));
+                                f.resizing = Some(Resize::Column { col, from: ev.position.x.as_f32(), start: drawn(col), left });
                                 cx.stop_propagation();
                             }),
                         )
                         .on_click(cx.listener(move |f, ev: &ClickEvent, _, cx| {
+                            // The window's own mouse-up handler doesn't hear this one (it stops
+                            // here, or the heading would sort): the drag ends here, or it would
+                            // go on following the mouse until the next click.
+                            f.end_mouse(cx);
                             cx.stop_propagation();
                             if ev.click_count() >= 2 {
                                 f.settings.set_column_width(col, None);
@@ -348,13 +414,13 @@ impl Ferret {
             .child(head(SortBy::Name, "Name", false, None, cx).flex_1().min_w(px(160.)))
             .when_some(extra, |d, label| d.child(div().flex_none().w(px(200.)).px(px(8.)).text_color(t::fg3()).child(label)))
             .when(show(Column::Modified), |d| {
-                d.child(head(SortBy::Modified, date_label, false, Some(Column::Modified), cx).flex_none().w(px(self.settings.column_width(Column::Modified))))
+                d.child(head(SortBy::Modified, date_label, false, Some(Column::Modified), cx).flex_none().w(px(drawn(Column::Modified))))
             })
             .when(show(Column::Type), |d| {
-                d.child(head(SortBy::Type, "Type", false, Some(Column::Type), cx).flex_none().w(px(self.settings.column_width(Column::Type))))
+                d.child(head(SortBy::Type, "Type", false, Some(Column::Type), cx).flex_none().w(px(drawn(Column::Type))))
             })
             .when(show(Column::Size), |d| {
-                d.child(head(SortBy::Size, "Size", true, Some(Column::Size), cx).flex_none().w(px(self.settings.column_width(Column::Size))))
+                d.child(head(SortBy::Size, "Size", true, Some(Column::Size), cx).flex_none().w(px(drawn(Column::Size))))
             })
             .into_any_element()
     }
@@ -879,9 +945,7 @@ impl Ferret {
         } else {
             None
         };
-        let w_mod = self.settings.column_width(Column::Modified);
-        let w_type = self.settings.column_width(Column::Type);
-        let w_size = self.settings.column_width(Column::Size);
+        let [w_mod, w_type, w_size] = self.fitted_columns(width, bin, bin || search);
         let _ = window;
         // To a screen reader: "name, type, size, modified date" (and where, in search results),
         // the item under the keyboard announced as focused.
