@@ -2129,6 +2129,13 @@ impl Ferret {
         let n = order.len();
         let pos = order.iter().position(|&i| Some(i) == p.selected).unwrap_or(0);
         match key {
+            // Space on a video plays and pauses it, as in the pane (it used to close the big
+            // view, back to the small one, for a key meant to pause).
+            "space" if self.video.is_some() => {
+                if let Some((v, _)) = &self.video {
+                    v.update(cx, |v, cx| v.toggle_play(cx));
+                }
+            }
             "escape" | "space" => self.quicklook = false,
             "left" | "up" if n > 0 => self.select(order[(pos + n - 1) % n], cx),
             "right" | "down" if n > 0 => self.select(order[(pos + 1) % n], cx),
