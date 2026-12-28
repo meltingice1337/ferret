@@ -256,17 +256,23 @@ fn open_window(cx: &mut App, bench: Option<bench::Bench>, core_events: futures::
         show: std::env::var_os("FERRET_GPUI_HIDDEN").is_none(),
         ..defaults
     };
-    cx.open_window(options, move |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         bench::mark("window made");
         let view = cx.new(|cx| view::Ferret::new(bench, core_events, window, cx));
         bench::mark("view made");
         view
+    });
+    // GPUI opens it at the next turn of the event loop.
+    cx.spawn(async move |cx| {
+        opening.await.expect("opening the window");
+        bench::mark("window opened");
+        cx.update(|cx| {
+            if !background {
+                cx.activate(true);
+            }
+            // The window not answering is noticed and logged with what led to it (watchdog.rs).
+            watchdog::start(cx);
+        });
     })
-    .expect("opening the window");
-    bench::mark("window opened");
-    if !background {
-        cx.activate(true);
-    }
-    // The window not answering is noticed and logged with what led to it (watchdog.rs).
-    watchdog::start(cx);
+    .detach();
 }

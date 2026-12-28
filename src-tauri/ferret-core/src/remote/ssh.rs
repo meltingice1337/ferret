@@ -396,14 +396,13 @@ fn local_user() -> String {
 }
 
 fn client_config() -> Arc<client::Config> {
-    Arc::new(client::Config {
-        // A dead network shows within a minute and a half; a quiet session stays open.
-        inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        nodelay: true,
-        ..Default::default()
-    })
+    let mut c = client::Config::default();
+    // A dead network shows within a minute and a half; a quiet session stays open.
+    c.inactivity_timeout = None;
+    c.keepalive_interval = Some(Duration::from_secs(30));
+    c.keepalive_max = 3;
+    c.nodelay = true;
+    Arc::new(c)
 }
 
 /// Connects and logs in; (user, session).

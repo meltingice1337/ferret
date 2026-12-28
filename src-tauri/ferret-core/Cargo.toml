@@ -14,26 +14,24 @@ name = "ferret_core"
 
 [build-dependencies]
 # build.rs: the WSL helper's fingerprint
-sha2 = "0.10"
+sha2 = "0.11"
 # build.rs: the release key, from the app's tauri.conf.json
 serde_json = "1"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.40", features = ["bundled"] }
-notify = "8"
+rusqlite = { version = "0.44", features = ["bundled"] }
+notify = "9"
 sysinfo = { version = "0.39", default-features = false, features = ["disk"] }
 dirs = "6"
 trash = "5"
-mime_guess = "2"
-percent-encoding = "2"
 encoding_rs = "0.8"
 # shell.rs: opening files in their apps (as tauri-plugin-opener does)
 open = { version = "5", features = ["shellexecute-on-windows"] }
 # --- archive.rs (archive engine) ---
 zip = "9"
-sevenz-rust2 = "0.23"
+sevenz-rust2 = "0.30"
 unrar = "0.5"
 tar = "0.4"
 flate2 = "1"
@@ -56,12 +54,12 @@ minisign-verify = "0.2"
 base64 = "0.22"
 # --- end search ---
 # --- office.rs (spreadsheet and slide previews) ---
-calamine = { version = "0.37", features = ["dates"] }
+calamine = { version = "0.41", features = ["dates"] }
 roxmltree = "0.21"
 log = "0.4"
 # --- remote/ (SSH connections) ---
 # ring, as rustls already uses: the default aws-lc backend needs CMake and NASM to build.
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-sftp = "3"
 # rt.rs: the one async runtime (the app hands it to its UI framework)
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }

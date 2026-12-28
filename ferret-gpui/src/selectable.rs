@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Div, Element, ElementId, Entity, EntityId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     Pixels, Point, ScrollHandle, ScrollStrategy, SharedString, StyledText, Subscription, TextAlign, TextLayout,
     UniformListScrollHandle, Window, WrappedLineLayout, canvas, div, fill, point, prelude::*, px, size,
 };
@@ -307,11 +307,11 @@ impl Mark {
         match self {
             Mark::Rect(b) => window.paint_quad(fill(*b, color)),
             Mark::Quad(q) => {
-                let mut path = Path::new(q[0]);
-                for p in &q[1..] {
-                    path.line_to(*p);
+                let mut path = PathBuilder::fill();
+                path.add_polygon(q, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
                 }
-                window.paint_path(path, color);
             }
         }
     }
@@ -1069,13 +1069,6 @@ pub struct SelText {
 impl SelText {
     pub fn new(text: StyledText, seg: usize, sel: &Shared) -> Self {
         SelText { text, seg, sel: sel.clone() }
-    }
-}
-
-impl IntoElement for SelText {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

@@ -20,9 +20,9 @@ embed-resource = "3"
 [dependencies]
 # A weekly snapshot of Zed's GPUI on crates.io (the official `gpui` crate stopped at 0.2.2).
 # Pinned exactly: its API changes from week to week.
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
 # The platform layer (the Windows backend lives in gpui-pre-windows, pulled in by this one).
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16" }
 ferret-core = { path = "../src-tauri/ferret-core" }
 # The accent glow behind the panels is drawn once into a small picture (GPUI has no radial gradient).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
@@ -30,7 +30,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde_json = "1"
 # GPUI's Windows backend, patched (vendor/gpui-pre-windows, see [patch] below): its Direct3D
 # device and image atlas, so video frames go GPU to GPU.
-gpui_windows = { package = "gpui-pre-windows", version = "=0.3.12" }
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.16" }
 # Video (Media Foundation's media engine + Direct3D 11), the same windows-rs version as ferret-core.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -90,7 +90,7 @@ raw-window-handle = "0.6"
 # Word previews (docx.rs): the same versions ferret-core uses. The add-on packs (addons.rs) are
 # zips too, each file checked against its SHA-256.
 zip = "9"
-sha2 = "0.10"
+sha2 = "0.11"
 roxmltree = "0.21"
 # The text field (input.rs): moving by whole characters, emoji and accents included.
 unicode-segmentation = "1"
@@ -108,13 +108,13 @@ syntect = { version = "5", default-features = false, features = ["default-fancy"
 pulldown-cmark = { version = "0.13", default-features = false }
 ttf-parser = "0.25"
 # Legacy .doc and .ppt (compound files): the version the app's own dependencies use.
-cfb = "0.14"
+cfb = "0.17"
 # PDF previews' text layer: each character and where it is on its page (Windows' PDF renderer
 # draws pages but has no text API), so the text over a page can be selected and copied. Its
 # lopdf (re-exported) also opens documents that have a password.
 pdf-extract = "0.12"
 log = "0.4"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # Benchmark timing: when the OS created this process.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 
@@ -123,6 +123,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # and lets the app copy a frame over an image's atlas tile on the GPU. Changes marked "Ferret patch".
 [patch.crates-io]
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui-pre-d3d11 = { path = "vendor/gpui-pre-d3d11" }
 # pdf-extract read CID fonts' `first last width` widths wrongly (text after such glyphs drifted
 # right of where Windows draws it, so the text layer missed the words): fixed in a vendored copy,
 # changes marked "Ferret patch".
@@ -133,3 +134,6 @@ unrar = { path = "../src-tauri/vendor/unrar" }
 
 [profile.release]
 debug = "line-tables-only"
+# 13% smaller (47 -> 41 MB) and no slower; the release build takes several minutes longer.
+lto = "fat"
+codegen-units = 1
