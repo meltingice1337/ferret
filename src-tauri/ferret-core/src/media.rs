@@ -1341,6 +1341,15 @@ mod tests {
         }
     }
 
+    /// A transcode on the hardware encoder, one at a time: with several of these tests at it at
+    /// once, about one run in fifteen had Windows refuse one of them ("Windows couldn't convert
+    /// this video"). The app itself goes on in software then (see the callers of `transcode`).
+    fn hardware_transcode(j: &VideoJob, info: &VideoInfo, dest: &Path, tick: &mut dyn FnMut(f64) -> bool) -> Result<(), String> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        transcode(j, info, dest, true, tick)
+    }
+
     #[test]
     fn video_probe_and_trimmed_transcode() {
         let Some(src) = fixture("landscape-1080p.mp4") else { return };
@@ -1355,7 +1364,7 @@ mod tests {
         let mut last = 0.0;
         let mut j = job(&src, &info, 1280, 720);
         (j.trim_start_ms, j.trim_end_ms) = (Some(2000), Some(5000));
-        transcode(&j, &info, &dest, true, &mut |f| { last = f; true }).unwrap();
+        hardware_transcode(&j, &info, &dest, &mut |f| { last = f; true }).unwrap();
         assert_eq!(last, 1.0);
         let out = probe_video(&dest.to_string_lossy()).unwrap();
         assert_eq!((out.width, out.height), (1280, 720));
@@ -1377,13 +1386,13 @@ mod tests {
         // Size is given in stored orientation; Windows turns the picture upright.
         let mut j = job(&src, &info, 1280, 720);
         j.audio_bitrate = 0;
-        transcode(&j, &info, &dest, true, &mut |_| true).unwrap();
+        hardware_transcode(&j, &info, &dest, &mut |_| true).unwrap();
         let out = probe_video(&dest.to_string_lossy()).unwrap();
         assert_eq!((out.width, out.height, out.rotation), (720, 1280, 0));
         assert!(!out.has_audio, "muted output has no sound track");
 
         let cancelled = dir.join("cancelled.mp4");
-        let err = transcode(&job(&src, &info, 1280, 720), &info, &cancelled, true, &mut |_| false).unwrap_err();
+        let err = hardware_transcode(&job(&src, &info, 1280, 720), &info, &cancelled, &mut |_| false).unwrap_err();
         assert_eq!(err, "Cancelled");
         std::thread::sleep(Duration::from_millis(300));
         assert!(!cancelled.exists() && !part_path(&cancelled).exists());
@@ -1436,14 +1445,13 @@ mod tests {
         let info = probe_video(&src).unwrap();
         for hevc in [false, true] {
             // A file of this run's own: two runs at once (a release's checks and another
-            // `cargo test`) wrote the same one, and one of them failed with "Windows couldn't
-            // convert this video".
+            // `cargo test`) would write the same one.
             let dest = out.join(format!("test-kept-{}-{}.mp4", if hevc { "hevc" } else { "h264" }, std::process::id()));
             let mut j = job(&src, &info, info.width, info.height);
             (j.hevc, j.audio_bitrate) = (hevc, 0);
             let file = open_file(&src).unwrap();
             assert!(needs_levels(&j, &info, &file));
-            transcode(&j, &info, &dest, true, &mut |_| true).unwrap();
+            hardware_transcode(&j, &info, &dest, &mut |_| true).unwrap();
             // Studio range said in the stream (it said nothing before: players took the
             // unconverted 0–255 values as 16–235).
             let range = video_full_range(&dest.to_string_lossy());
